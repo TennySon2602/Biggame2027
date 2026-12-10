@@ -16,14 +16,20 @@ object DatabaseFactory {
         username: String = System.getenv("DB_USER") ?: "sa",
         password: String = System.getenv("DB_PASSWORD") ?: ""
     ): HikariDataSource {
+        val normalizedUrl = if (jdbcUrl.startsWith("jdbc:postgresql:") && !jdbcUrl.contains("stringtype=")) {
+            val sep = if (jdbcUrl.contains("?")) "&" else "?"
+            "${jdbcUrl}${sep}stringtype=unspecified&prepareThreshold=0"
+        } else {
+            jdbcUrl
+        }
         val config = HikariConfig().apply {
-            this.jdbcUrl = jdbcUrl
+            this.jdbcUrl = normalizedUrl
             this.username = username
             this.password = password
             this.maximumPoolSize = 10
             this.minimumIdle = 2
             this.connectionTimeout = 10000
-            this.driverClassName = if (jdbcUrl.startsWith("jdbc:postgresql:")) {
+            this.driverClassName = if (normalizedUrl.startsWith("jdbc:postgresql:")) {
                 "org.postgresql.Driver"
             } else {
                 "org.h2.Driver"
@@ -45,6 +51,11 @@ object DatabaseFactory {
     }
 
     fun initSchema(ds: DataSource = getDataSource(), schemaFileOverride: File? = null) {
+        // Khi kết nối PostgreSQL / Supabase từ xa, schema đã được chạy qua supabase_schema.sql
+        val dbUrl = System.getenv("DB_URL") ?: ""
+        if (schemaFileOverride == null && dbUrl.startsWith("jdbc:postgresql:") && System.getenv("AUTO_INIT_SCHEMA") != "true") {
+            return
+        }
         val candidates = listOfNotNull(
             schemaFileOverride,
             File("db/schema.sql"),

@@ -9,9 +9,24 @@ $RuntimeDir = "$RootDir\.uat_runtime"
 if (-not (Test-Path $RuntimeDir)) { New-Item -ItemType Directory -Force -Path $RuntimeDir | Out-Null }
 
 $env:APP_ENV = "UAT"
-$env:DB_URL = "jdbc:h2:tcp://127.0.0.1:9092/~/chronos_realm_uat;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DEFAULT_NULL_ORDERING=HIGH"
-$env:DB_USER = "sa"
-$env:DB_PASSWORD = ""
+
+$envFile = "$RootDir\.env"
+if (Test-Path $envFile) {
+    Write-Host "  [ENV] Phat hien file .env -> Nap cau hinh ket noi Supabase / PostgreSQL..." -ForegroundColor Green
+    Get-Content $envFile | ForEach-Object {
+        $line = $_.Trim()
+        if ($line -and -not $line.StartsWith("#") -and $line.Contains("=")) {
+            $kv = $line -split "=", 2
+            [System.Environment]::SetEnvironmentVariable($kv[0].Trim(), $kv[1].Trim(), "Process")
+        }
+    }
+}
+
+if (-not $env:DB_URL) {
+    $env:DB_URL = "jdbc:h2:tcp://127.0.0.1:9092/~/chronos_realm_uat;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DEFAULT_NULL_ORDERING=HIGH"
+    $env:DB_USER = "sa"
+    $env:DB_PASSWORD = ""
+}
 
 $procs = @()
 
