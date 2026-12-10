@@ -1,0 +1,15 @@
+# Build outputs & dependencies
+game-server/target/
+web-portal/node_modules/
+web-portal/.nuxt/
+web-portal/.output/
+web-portal/dist/
+game-client/.godot/
+
+# Logs & local UAT runtime
+.uat_runtime/
+*.log
+.env
+.env.local
+.DS_Store
+Thumbs.db

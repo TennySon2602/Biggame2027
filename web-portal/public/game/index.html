@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Chronos Realm 2D — Embedded Game Client</title>
+  <style>
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #0d1117; color: #e6edf3; overflow: hidden; }
+    .screen { width: 100%; height: 100%; display: flex; flex-direction: column; }
+    .hidden { display: none !important; }
+    .center-box { margin: auto; width: 360px; max-width: 92%; background: #161b22; border: 1px solid #30363d; border-radius: 8px; padding: 20px; }
+    h2 { margin: 0 0 12px; font-size: 18px; }
+    label { display: block; font-size: 12px; color: #8b949e; margin-top: 10px; }
+    input, select, button { width: 100%; padding: 8px 10px; margin-top: 4px; border-radius: 6px; border: 1px solid #30363d; background: #0d1117; color: #e6edf3; font-size: 13px; }
+    button { background: #238636; border-color: #2ea043; font-weight: 600; cursor: pointer; margin-top: 12px; }
+    button.secondary { background: #21262d; border-color: #30363d; }
+    button:hover { opacity: 0.9; }
+    .msg { margin-top: 10px; font-size: 12px; min-height: 16px; color: #f85149; }
+    .msg.ok { color: #3fb950; }
+    .hud-top { display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; background: #161b22; border-bottom: 1px solid #30363d; font-size: 12px; gap: 8px; flex-wrap: wrap; }
+    .badge { padding: 3px 8px; border-radius: 999px; font-weight: 600; background: #21262d; border: 1px solid #30363d; }
+    .badge.warn { background: #7c2d12; border-color: #f97316; color: #ffedd5; }
+    .badge.danger { background: #7f1d1d; border-color: #ef4444; color: #fee2e2; }
+    .game-body { flex: 1; display: flex; min-height: 0; }
+    canvas { flex: 1; display: block; background: #101622; width: 100%; height: 100%; }
+    .side-panel { width: 250px; background: #161b22; border-left: 1px solid #30363d; padding: 10px; overflow-y: auto; font-size: 12px; }
+    .item-card { border: 1px solid #30363d; border-radius: 6px; padding: 8px; margin-bottom: 8px; background: #0d1117; }
+    .rarity-COMMON { border-color: #d1d5db; }
+    .rarity-LEGENDARY { border-color: #f59e0b; }
+    .rarity-MYTHIC { border-color: #ef4444; }
+    .log-box { font-family: monospace; font-size: 11px; color: #8b949e; max-height: 90px; overflow-y: auto; margin-top: 8px; border-top: 1px solid #30363d; padding-top: 6px; }
+  </style>
+</head>
+<body>
+  <!-- 1. LOGIN SCREEN (Inside embedded Game24h-style window) -->
+  <div id="loginScreen" class="screen">
+    <div class="center-box">
+      <h2>Chronos Realm 2D — Đăng nhập</h2>
+      <div style="font-size:12px; color:#8b949e;">Embedded Web Client (Godot 4 Bridge • UAT)</div>
+      <label>Email</label>
+      <input id="emailInput" type="email" value="demo@chronos.gg" />
+      <label>Mật khẩu</label>
+      <input id="passInput" type="password" value="123456" />
+      <button id="btnLogin">Đăng nhập vào Game</button>
+      <button id="btnRegister" class="secondary">Đăng ký tài khoản mới</button>
+      <div id="authMsg" class="msg"></div>
+    </div>
+  </div>
+
+  <!-- 2. PLAYABLE 2D GAME SCREEN -->
+  <div id="gameScreen" class="screen hidden">
+    <div class="hud-top">
+      <div>
+        <strong id="hudCharName">Hero</strong>
+        <span id="hudClass" class="badge">ASSASSIN</span>
+        <span id="hudLevel" class="badge">Lv.10</span>
+      </div>
+      <div style="display:flex; align-items:center; gap:6px;">
+        <span>Vùng:</span>
+        <select id="zoneSelect" style="width:auto; margin:0; padding:4px 8px;">
+          <option value="Z1">Z1: Rừng Nguyên Sinh (Lv.1-12)</option>
+          <option value="Z2">Z2: Đầm Lầy Độc Tố (Lv.13-25)</option>
+          <option value="Z3">Z3: Hẻm Núi Dung Nham (Lv.26-38)</option>
+          <option value="Z4">Z4: Phế Tích Băng Giá (Lv.39-50)</option>
+          <option value="Z5">Z5: Vực Thẳm Hắc Ám (Lv.51-60)</option>
+        </select>
+        <span id="debuffBadge" class="badge">Bình thường</span>
+      </div>
+    </div>
+
+    <div class="game-body">
+      <canvas id="gameCanvas" width="900" height="500"></canvas>
+      <div class="side-panel">
+        <strong>Túi đồ (Test Khóa Class)</strong>
+        <div style="color:#8b949e; margin:4px 0 8px;">Dùng phím A/D hoặc ←/→ để di chuyển, Space để nhảy.</div>
+        <div id="inventoryList"></div>
+        <div id="equipMsg" class="msg"></div>
+        <div class="log-box" id="wsLogs"></div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const params = new URLSearchParams(window.location.search);
+    const API_BASE = params.get("api") || "http://localhost:8081";
+    const WS_BASE = params.get("ws") || API_BASE.replace(/^http/, "ws");
+
+    let token = null;
+    let activeChar = null;
+    let ws = null;
+    const player = { x: 140, y: 360, vy: 0, onGround: true };
+    const peers = {};
+    const keys = {};
+
+    function addLog(text) {
+      const box = document.getElementById("wsLogs");
+      const line = document.createElement("div");
+      line.textContent = `[${new Date().toLocaleTimeString()}] ${text}`;
+      box.prepend(line);
+    }
+
+    async function doAuth(endpoint) {
+      const email = document.getElementById("emailInput").value.trim();
+      const password = document.getElementById("passInput").value;
+      const msgEl = document.getElementById("authMsg");
+      msgEl.className = "msg";
+      msgEl.textContent = "Đang kết nối máy chủ...";
+      try {
+        const res = await fetch(`${API_BASE}/api/auth/${endpoint}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email, password })
+        });
+        const data = await res.json();
+        if (!res.ok || !data.success) {
+          msgEl.textContent = data.message || "Lỗi đăng nhập.";
+          return;
+        }
+        token = data.token;
+        await loadCharacters();
+      } catch (e) {
+        msgEl.textContent = "Không kết nối được Game Server (" + API_BASE + ")";
+      }
+    }
+
+    async function loadCharacters() {
+      const res = await fetch(`${API_BASE}/api/characters`, {
+        headers: { Authorization: `Bearer ${token}` }
+      });
+      let chars = await res.json();
+      if (!chars.length) {
+        const createRes = await fetch(`${API_BASE}/api/characters`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+          body: JSON.stringify({ name: "Hero" + Math.floor(Math.random() * 900 + 100), classCode: "FIGHTER" })
+        });
+        chars = [await createRes.json()];
+      }
+      activeChar = chars[0];
+      enterGame();
+    }
+
+    function enterGame() {
+      document.getElementById("loginScreen").classList.add("hidden");
+      document.getElementById("gameScreen").classList.remove("hidden");
+      document.getElementById("hudCharName").textContent = activeChar.name;
+      document.getElementById("hudClass").textContent = activeChar.classCode;
+      document.getElementById("hudLevel").textContent = `Lv.${activeChar.level}`;
+      document.getElementById("zoneSelect").value = activeChar.currentZoneId;
+      renderInventory();
+      connectWS();
+      requestAnimationFrame(loop);
+    }
+
+    function renderInventory() {
+      const container = document.getElementById("inventoryList");
+      container.innerHTML = "";
+      (activeChar.inventory || []).forEach(item => {
+        const div = document.createElement("div");
+        div.className = `item-card rarity-${item.rarity}`;
+        div.innerHTML = `
+          <div><strong>${item.name}</strong></div>
+          <div style="color:#8b949e;">${item.rarity} • Class: ${item.requiredClass || "ALL"} • Lv.${item.requiredLevel}</div>
+          <button style="margin-top:6px; padding:4px;" class="${item.equipped ? "secondary" : ""}" onclick="equipItem('${item.instanceId}')">
+            ${item.equipped ? "Đang mặc" : "Trang bị"}
+          </button>
+        `;
+        container.appendChild(div);
+      });
+    }
+
+    window.equipItem = async function(instanceId) {
+      const msg = document.getElementById("equipMsg");
+      const res = await fetch(`${API_BASE}/api/characters/${activeChar.id}/equip`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ itemInstanceId: instanceId })
+      });
+      const data = await res.json();
+      msg.className = data.success ? "msg ok" : "msg";
+      msg.textContent = data.message;
+      addLog(data.success ? `EQUIP OK: ${data.message}` : `BLOCKED (${data.errorCode}): ${data.message}`);
+      if (data.success) {
+        const listRes = await fetch(`${API_BASE}/api/characters`, { headers: { Authorization: `Bearer ${token}` } });
+        const list = await listRes.json();
+        activeChar = list.find(c => c.id === activeChar.id) || activeChar;
+        renderInventory();
+      }
+    };
+
+    document.getElementById("zoneSelect").addEventListener("change", async (e) => {
+      const zoneId = e.target.value;
+      const res = await fetch(`${API_BASE}/api/characters/${activeChar.id}/travel`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ zoneId })
+      });
+      const data = await res.json();
+      if (data.success) {
+        activeChar.currentZoneId = zoneId;
+        const badge = document.getElementById("debuffBadge");
+        if (data.suppression && data.suppression.active) {
+          badge.className = data.suppression.tier === "CRUSHING" ? "badge danger" : "badge warn";
+          badge.textContent = `Áp Lực (${data.suppression.tier}): -${data.suppression.damageReductionPct}% DMG / +${data.suppression.damageTakenIncreasePct}% DMG Nhận`;
+        } else {
+          badge.className = "badge";
+          badge.textContent = "Bình thường";
+        }
+        addLog(data.message);
+      }
+    });
+
+    function connectWS() {
+      ws = new WebSocket(`${WS_BASE}/ws/game`);
+      ws.onopen = () => addLog("WebSocket kết nối thành công!");
+      ws.onmessage = (ev) => {
+        try {
+          const msg = JSON.parse(ev.data);
+          if (msg.type === "CONNECTED") addLog(msg.text);
+          if (msg.type === "MOVE" && msg.sender !== activeChar.name) {
+            peers[msg.sender] = msg;
+          }
+        } catch {}
+      };
+    }
+
+    window.addEventListener("keydown", (e) => {
+      if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Space"].includes(e.code)) e.preventDefault();
+      keys[e.code] = true;
+    });
+    window.addEventListener("keyup", (e) => { keys[e.code] = false; });
+
+    let lastSent = 0;
+    function loop() {
+      const canvas = document.getElementById("gameCanvas");
+      const ctx = canvas.getContext("2d");
+      let moved = false;
+      if (keys["ArrowLeft"] || keys["KeyA"]) { player.x = Math.max(30, player.x - 4); moved = true; }
+      if (keys["ArrowRight"] || keys["KeyD"]) { player.x = Math.min(canvas.width - 30, player.x + 4); moved = true; }
+      if ((keys["Space"] || keys["ArrowUp"] || keys["KeyW"]) && player.onGround) { player.vy = -10; player.onGround = false; moved = true; }
+
+      player.vy += 0.5;
+      player.y += player.vy;
+      if (player.y >= 360) { player.y = 360; player.vy = 0; player.onGround = true; }
+
+      if (moved && ws && ws.readyState === WebSocket.OPEN && Date.now() - lastSent > 80) {
+        lastSent = Date.now();
+        ws.send(JSON.stringify({ type: "MOVE", sender: activeChar.name, zoneId: activeChar.currentZoneId, x: Math.round(player.x), y: Math.round(player.y), classCode: activeChar.classCode }));
+      }
+
+      // Draw background by zone
+      const zoneBg = { Z1: "#14291f", Z2: "#1d1a2e", Z3: "#2d1414", Z4: "#132638", Z5: "#120c1f" };
+      ctx.fillStyle = zoneBg[activeChar.currentZoneId] || "#101622";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      // Ground
+      ctx.fillStyle = "#263244";
+      ctx.fillRect(0, 400, canvas.width, 100);
+
+      // Draw Zone Boss dummy
+      ctx.fillStyle = "#ef4444";
+      ctx.fillRect(680, 290, 70, 110);
+      ctx.fillStyle = "#fff";
+      ctx.font = "12px sans-serif";
+      ctx.fillText("ZONE BOSS", 682, 280);
+
+      // Draw Peers
+      Object.values(peers).forEach(p => {
+        if (p.zoneId === activeChar.currentZoneId) {
+          ctx.fillStyle = "#3b82f6";
+          ctx.fillRect(p.x - 16, p.y - 40, 32, 40);
+          ctx.fillStyle = "#93c5fd";
+          ctx.fillText(p.sender, p.x - 20, p.y - 48);
+        }
+      });
+
+      // Draw Local Player
+      ctx.fillStyle = "#22c55e";
+      ctx.fillRect(player.x - 16, player.y - 40, 32, 40);
+      ctx.fillStyle = "#fff";
+      ctx.fillText(`${activeChar.name} [${activeChar.classCode}]`, player.x - 36, player.y - 48);
+
+      requestAnimationFrame(loop);
+    }
+
+    document.getElementById("btnLogin").addEventListener("click", () => doAuth("login"));
+    document.getElementById("btnRegister").addEventListener("click", () => doAuth("register"));
+  </script>
+</body>
+</html>

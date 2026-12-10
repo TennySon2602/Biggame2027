@@ -1,0 +1,50 @@
+services:
+  postgres-uat:
+    image: postgres:16-alpine
+    container_name: chronos_postgres_uat
+    environment:
+      POSTGRES_DB: chronos_uat
+      POSTGRES_USER: chronos
+      POSTGRES_PASSWORD: chronos_uat_password
+    ports:
+      - "5433:5432"
+    mem_limit: 512m
+
+  redis-uat:
+    image: redis:7-alpine
+    container_name: chronos_redis_uat
+    ports:
+      - "6380:6379"
+    mem_limit: 128m
+
+  game-server-uat:
+    build:
+      context: ./game-server
+      dockerfile: Dockerfile
+    container_name: chronos_server_uat
+    environment:
+      SERVER_PORT: "8081"
+      APP_ENV: "UAT"
+      DB_URL: "jdbc:postgresql://postgres-uat:5432/chronos_uat"
+      REDIS_URL: "redis://redis-uat:6379"
+    ports:
+      - "8081:8081"
+    depends_on:
+      - postgres-uat
+      - redis-uat
+    mem_limit: 512m
+
+  web-portal-uat:
+    build:
+      context: ./web-portal
+      dockerfile: Dockerfile
+    container_name: chronos_portal_uat
+    environment:
+      PORT: "3001"
+      NUXT_PUBLIC_API_BASE: "http://localhost:8081"
+      NUXT_PUBLIC_WS_BASE: "ws://localhost:8081"
+    ports:
+      - "3001:3001"
+    depends_on:
+      - game-server-uat
+    mem_limit: 384m
