@@ -72,10 +72,19 @@
     <div class="game-body">
       <canvas id="gameCanvas" width="900" height="500"></canvas>
       <div class="side-panel">
-        <strong>Túi đồ (Test Khóa Class)</strong>
-        <div style="color:#8b949e; margin:4px 0 8px;">Dùng phím A/D hoặc ←/→ để di chuyển, Space để nhảy.</div>
-        <div id="inventoryList"></div>
-        <div id="equipMsg" class="msg"></div>
+        <strong>Túi đồ & Bộ Trang Bị (SQL DB)</strong>
+        <div id="setBonusBox" style="color:#f59e0b; margin:4px 0; font-size:11px;"></div>
+        <div style="border-top:1px solid #30363d; margin:6px 0; padding-top:6px;">
+          <strong>Grim Dawn Mastery & Skill</strong>
+          <div id="masteryInfo" style="color:#8b949e; margin:2px 0;"></div>
+          <button id="btnAddMastery" style="margin-top:4px; padding:4px; font-size:11px;">+1 Điểm Mastery</button>
+          <button id="btnUnlockTransmuter" class="secondary" style="margin-top:4px; padding:4px; font-size:11px;">Học Transmuter Độc (Cần Mastery 10)</button>
+        </div>
+        <div style="border-top:1px solid #30363d; margin:6px 0; padding-top:6px;">
+          <div style="color:#8b949e; margin-bottom:6px;">A/D hoặc ←/→ di chuyển, Space nhảy.</div>
+          <div id="inventoryList"></div>
+          <div id="equipMsg" class="msg"></div>
+        </div>
         <div class="log-box" id="wsLogs"></div>
       </div>
     </div>
@@ -156,6 +165,12 @@
     function renderInventory() {
       const container = document.getElementById("inventoryList");
       container.innerHTML = "";
+      document.getElementById("masteryInfo").textContent =
+        `Mastery: ${activeChar.masteryPoints || 0}/50 • Điểm kỹ năng dư: ${activeChar.unspentSkillPoints || 0}`;
+      const sets = activeChar.activeSets || [];
+      document.getElementById("setBonusBox").textContent = sets.length
+        ? sets.map(s => `Bộ ${s.setName}: ${s.equippedPieces}/6 (Kích hoạt mốc: ${s.activeMilestones.join(",") || "chưa"})`).join(" | ")
+        : "Chưa kích hoạt Bộ Trang Bị (thử mặc Nanh Xà Vương + Dạ Hành Y!)";
       (activeChar.inventory || []).forEach(item => {
         const div = document.createElement("div");
         div.className = `item-card rarity-${item.rarity}`;
@@ -169,6 +184,28 @@
         container.appendChild(div);
       });
     }
+
+    async function allocateSkill(payload) {
+      const msg = document.getElementById("equipMsg");
+      const res = await fetch(`${API_BASE}/api/characters/${activeChar.id}/skills`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+      msg.className = data.success ? "msg ok" : "msg";
+      msg.textContent = data.message;
+      addLog(data.message);
+      if (data.success) {
+        const listRes = await fetch(`${API_BASE}/api/characters`, { headers: { Authorization: `Bearer ${token}` } });
+        const list = await listRes.json();
+        activeChar = list.find(c => c.id === activeChar.id) || activeChar;
+        renderInventory();
+      }
+    }
+
+    document.getElementById("btnAddMastery").addEventListener("click", () => allocateSkill({ addMasteryPoints: 1 }));
+    document.getElementById("btnUnlockTransmuter").addEventListener("click", () => allocateSkill({ skillId: "SKL_ASN_POISON_TR" }));
 
     window.equipItem = async function(instanceId) {
       const msg = document.getElementById("equipMsg");

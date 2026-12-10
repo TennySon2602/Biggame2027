@@ -8,6 +8,8 @@ services:
       POSTGRES_PASSWORD: chronos_uat_password
     ports:
       - "5433:5432"
+    volumes:
+      - ./game-server/db/schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
     mem_limit: 512m
 
   redis-uat:
@@ -17,22 +19,94 @@ services:
       - "6380:6379"
     mem_limit: 128m
 
-  game-server-uat:
+  auth-service:
     build:
       context: ./game-server
-      dockerfile: Dockerfile
-    container_name: chronos_server_uat
+      dockerfile: auth-service/Dockerfile
+    container_name: chronos_auth_uat
+    environment:
+      SERVER_PORT: "8082"
+      APP_ENV: "UAT"
+      DB_URL: "jdbc:postgresql://postgres-uat:5432/chronos_uat"
+      DB_USER: "chronos"
+      DB_PASSWORD: "chronos_uat_password"
+    ports:
+      - "8082:8082"
+    depends_on:
+      - postgres-uat
+    mem_limit: 256m
+
+  character-item-service:
+    build:
+      context: ./game-server
+      dockerfile: character-item-service/Dockerfile
+    container_name: chronos_character_item_uat
+    environment:
+      SERVER_PORT: "8083"
+      APP_ENV: "UAT"
+      DB_URL: "jdbc:postgresql://postgres-uat:5432/chronos_uat"
+      DB_USER: "chronos"
+      DB_PASSWORD: "chronos_uat_password"
+    ports:
+      - "8083:8083"
+    depends_on:
+      - postgres-uat
+    mem_limit: 256m
+
+  world-admin-service:
+    build:
+      context: ./game-server
+      dockerfile: world-admin-service/Dockerfile
+    container_name: chronos_world_admin_uat
+    environment:
+      SERVER_PORT: "8084"
+      APP_ENV: "UAT"
+      DB_URL: "jdbc:postgresql://postgres-uat:5432/chronos_uat"
+      DB_USER: "chronos"
+      DB_PASSWORD: "chronos_uat_password"
+    ports:
+      - "8084:8084"
+    depends_on:
+      - postgres-uat
+    mem_limit: 256m
+
+  realtime-game-service:
+    build:
+      context: ./game-server
+      dockerfile: realtime-game-service/Dockerfile
+    container_name: chronos_realtime_uat
+    environment:
+      SERVER_PORT: "8085"
+      APP_ENV: "UAT"
+      REDIS_URL: "redis://redis-uat:6379"
+    ports:
+      - "8085:8085"
+    depends_on:
+      - redis-uat
+    mem_limit: 256m
+
+  api-gateway:
+    build:
+      context: ./game-server
+      dockerfile: api-gateway/Dockerfile
+    container_name: chronos_gateway_uat
     environment:
       SERVER_PORT: "8081"
       APP_ENV: "UAT"
       DB_URL: "jdbc:postgresql://postgres-uat:5432/chronos_uat"
-      REDIS_URL: "redis://redis-uat:6379"
+      AUTH_SERVICE_URL: "http://auth-service:8082"
+      CHARACTER_SERVICE_URL: "http://character-item-service:8083"
+      WORLD_SERVICE_URL: "http://world-admin-service:8084"
+      REALTIME_HTTP_URL: "http://realtime-game-service:8085"
+      REALTIME_WS_URL: "ws://realtime-game-service:8085/ws/game"
     ports:
       - "8081:8081"
     depends_on:
-      - postgres-uat
-      - redis-uat
-    mem_limit: 512m
+      - auth-service
+      - character-item-service
+      - world-admin-service
+      - realtime-game-service
+    mem_limit: 256m
 
   web-portal-uat:
     build:
@@ -46,5 +120,5 @@ services:
     ports:
       - "3001:3001"
     depends_on:
-      - game-server-uat
+      - api-gateway
     mem_limit: 384m

@@ -1,10 +1,6 @@
 # ==============================================================================
-# STAGE 4: UAT DEPLOY SCRIPT (Docker Compose UAT or Local UAT Mode + Healthcheck)
+# STAGE 4: UAT DEPLOY SCRIPT (5 Microservices + SQL DB + Nuxt.js Portal)
 # ==============================================================================
-param(
-    [switch]$OpenTunnel
-)
-
 $ErrorActionPreference = "Stop"
 $env:PATH = "$env:USERPROFILE\scoop\shims;$env:USERPROFILE\scoop\apps\nodejs-lts\current;$env:USERPROFILE\scoop\apps\nodejs-lts\current\bin;$env:PATH"
 $RootDir = (Resolve-Path "$PSScriptRoot\..\..\..\..").Path
@@ -12,10 +8,9 @@ $RuntimeDir = "$RootDir\.uat_runtime"
 if (-not (Test-Path $RuntimeDir)) { New-Item -ItemType Directory -Force -Path $RuntimeDir | Out-Null }
 
 Write-Host "=====================================================" -ForegroundColor Cyan
-Write-Host "  [UAT DEPLOY] CHRONOS REALM 2D - UAT ENVIRONMENT" -ForegroundColor Cyan
+Write-Host "  [UAT DEPLOY] CHRONOS REALM 2D - MICROSERVICES UAT" -ForegroundColor Cyan
 Write-Host "=====================================================" -ForegroundColor Cyan
 
-# Check if Docker Desktop is installed AND running
 $dockerAvailable = $false
 if (Get-Command docker -ErrorAction SilentlyContinue) {
     try {
@@ -25,7 +20,7 @@ if (Get-Command docker -ErrorAction SilentlyContinue) {
 }
 
 if ($dockerAvailable) {
-    Write-Host "`n[Mode: DOCKER UAT] Deploying via docker-compose.uat.yml..." -ForegroundColor Yellow
+    Write-Host "`n[Mode: DOCKER UAT] Deploying Postgres + Redis + 5 Microservices + Nuxt via docker-compose.uat.yml..." -ForegroundColor Yellow
     Push-Location $RootDir
     try {
         & docker compose -f docker-compose.uat.yml up -d --build
@@ -34,83 +29,98 @@ if ($dockerAvailable) {
         Pop-Location
     }
 } else {
-    Write-Host "`n[Mode: LOCAL UAT] Docker khong chay -> khoi dong truc tiep Kotlin UAT (:8081) + Nuxt UAT (:3001)..." -ForegroundColor Yellow
+    Write-Host "`n[Mode: LOCAL UAT] Khoi dong 5 Microservices (:8081..8085) + SQL DB (:9092) + Nuxt (:3001)..." -ForegroundColor Yellow
 
-    # Stop any previous local UAT processes
-    $pidFile = "$RuntimeDir\uat_pids.json"
-    if (Test-Path $pidFile) {
-        try {
-            $oldPids = Get-Content $pidFile | ConvertFrom-Json
-            foreach ($p in @($oldPids.backendPid, $oldPids.portalPid)) {
-                if ($p) { Stop-Process -Id $p -Force -ErrorAction SilentlyContinue }
-            }
-        } catch {}
-    }
+    # Stop previous local UAT processes
+    & "$PSScriptRoot\stop_uat.ps1" | Out-Null
 
-    # Find built Kotlin fat JAR
-    $jarFile = Get-ChildItem "$RootDir\game-server\target\*-all.jar" -ErrorAction SilentlyContinue | Select-Object -First 1
-    if (-not $jarFile) {
-        throw "Khong tim thay file JAR cua Kotlin backend. Hay chay build.ps1 truoc!"
-    }
-
-    # Start Kotlin Game Server on port 8081 (UAT)
-    $backendLog = "$RuntimeDir\uat_backend.log"
-    $backendErr = "$RuntimeDir\uat_backend.err.log"
-    $env:SERVER_PORT = "8081"
     $env:APP_ENV = "UAT"
-    $backendProc = Start-Process -FilePath "java" -ArgumentList "-jar", "`"$($jarFile.FullName)`"" -WorkingDirectory "$RootDir\game-server" -RedirectStandardOutput $backendLog -RedirectStandardError $backendErr -PassThru -WindowStyle Hidden
-    Write-Host "  Started Kotlin UAT Server (PID=$($backendProc.Id)) on http://localhost:8081" -ForegroundColor Cyan
+    $env:DB_URL = "jdbc:h2:tcp://127.0.0.1:9092/~/chronos_realm_uat;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DEFAULT_NULL_ORDERING=HIGH"
+    $env:DB_USER = "sa"
+    $env:DB_PASSWORD = ""
 
-    # Start Nuxt.js built output on port 3001 (UAT)
-    $nuxtEntry = "$RootDir\web-portal\.output\server\index.mjs"
-    if (-not (Test-Path $nuxtEntry)) {
-        throw "Khong tim thay build Nuxt tai $nuxtEntry. Hay chay build.ps1 truoc!"
+    function Start-Microservice($name, $jarPath, $port) {
+        if (-not (Test-Path $jarPath)) { throw "Missing JAR for $name at $jarPath. Run build.ps1 first!" }
+        $env:SERVER_PORT = "$port"
+        $proc = Start-Process -FilePath "java" -ArgumentList "-Xmx224m", "-jar", "`"$jarPath`"" `
+            -WorkingDirectory "$RootDir\game-server" `
+            -RedirectStandardOutput "$RuntimeDir\$name.log" `
+            -RedirectStandardError "$RuntimeDir\$name.err.log" `
+            -PassThru -WindowStyle Hidden
+        Write-Host "  Started $name (PID=$($proc.Id)) on http://127.0.0.1:$port" -ForegroundColor Cyan
+        return $proc.Id
     }
-    $portalLog = "$RuntimeDir\uat_portal.log"
-    $portalErr = "$RuntimeDir\uat_portal.err.log"
+
+    # 1. Start API Gateway FIRST (hosts local shared H2 PostgreSQL-mode TCP DB on :9092 & initializes 14 tables)
+    $gwPid = Start-Microservice "api-gateway" "$RootDir\game-server\api-gateway\target\api-gateway-all.jar" 8081
+    Write-Host "  Waiting 3s for Shared SQL TCP Server (:9092) & 14-table ERD schema init..." -ForegroundColor DarkGray
+    Start-Sleep -Seconds 3
+
+    # 2. Start 4 Domain Microservices
+    $authPid     = Start-Microservice "auth-service" "$RootDir\game-server\auth-service\target\auth-service-all.jar" 8082
+    $charPid     = Start-Microservice "character-item-service" "$RootDir\game-server\character-item-service\target\character-item-service-all.jar" 8083
+    $worldPid    = Start-Microservice "world-admin-service" "$RootDir\game-server\world-admin-service\target\world-admin-service-all.jar" 8084
+    $realtimePid = Start-Microservice "realtime-game-service" "$RootDir\game-server\realtime-game-service\target\realtime-game-service-all.jar" 8085
+
+    # 3. Start Nuxt.js Portal (:3001)
+    $nuxtEntry = "$RootDir\web-portal\.output\server\index.mjs"
+    if (-not (Test-Path $nuxtEntry)) { throw "Missing Nuxt build at $nuxtEntry. Run build.ps1 first!" }
     $env:PORT = "3001"
     $env:HOST = "0.0.0.0"
     $env:NUXT_PUBLIC_API_BASE = "http://localhost:8081"
     $env:NUXT_PUBLIC_WS_BASE = "ws://localhost:8081"
-    $portalProc = Start-Process -FilePath "node" -ArgumentList "`"$nuxtEntry`"" -WorkingDirectory "$RootDir\web-portal" -RedirectStandardOutput $portalLog -RedirectStandardError $portalErr -PassThru -WindowStyle Hidden
-    Write-Host "  Started Nuxt.js UAT Portal (PID=$($portalProc.Id)) on http://localhost:3001" -ForegroundColor Cyan
+    $portalProc = Start-Process -FilePath "node" -ArgumentList "`"$nuxtEntry`"" `
+        -WorkingDirectory "$RootDir\web-portal" `
+        -RedirectStandardOutput "$RuntimeDir\web-portal.log" `
+        -RedirectStandardError "$RuntimeDir\web-portal.err.log" `
+        -PassThru -WindowStyle Hidden
+    Write-Host "  Started web-portal (PID=$($portalProc.Id)) on http://127.0.0.1:3001" -ForegroundColor Cyan
 
     @{
-        backendPid = $backendProc.Id
-        portalPid  = $portalProc.Id
+        pids       = @($gwPid, $authPid, $charPid, $worldPid, $realtimePid, $portalProc.Id)
         deployedAt = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss")
-    } | ConvertTo-Json | Set-Content $pidFile
+    } | ConvertTo-Json | Set-Content "$RuntimeDir\uat_pids.json"
 }
 
-# Health Checks (wait up to 20 seconds)
-Write-Host "`n[Healthcheck] Verifying UAT endpoints..." -ForegroundColor Yellow
-$backendOk = $false
+# Health Checks (verify ALL 5 backend microservices via API Gateway + Nuxt Portal)
+Write-Host "`n[Healthcheck] Verifying API Gateway + 4 Microservices + Nuxt Portal..." -ForegroundColor Yellow
+$gatewayOk = $false
 $portalOk = $false
 
-for ($i = 1; $i -le 20; $i++) {
-    if (-not $backendOk) {
+for ($i = 1; $i -le 30; $i++) {
+    if (-not $gatewayOk) {
         try {
             $res = Invoke-RestMethod -Uri "http://127.0.0.1:8081/health" -TimeoutSec 2
-            if ($res.status -eq "UP") { $backendOk = $true; Write-Host "  OK: Kotlin UAT Healthcheck UP (env=$($res.env))" -ForegroundColor Green }
+            if ($res.status -eq "UP") {
+                $gatewayOk = $true
+                Write-Host "  OK: API Gateway UP (dbMode=$($res.dbMode)) | auth=$($res.microservices.'auth-service') | char=$($res.microservices.'character-item-service') | world=$($res.microservices.'world-admin-service') | realtime=$($res.microservices.'realtime-game-service')" -ForegroundColor Green
+            }
         } catch {}
     }
     if (-not $portalOk) {
         try {
             $resp = Invoke-WebRequest -Uri "http://127.0.0.1:3001" -UseBasicParsing -TimeoutSec 2
-            if ($resp.StatusCode -eq 200) { $portalOk = $true; Write-Host "  OK: Nuxt.js UAT Portal HTTP 200" -ForegroundColor Green }
+            if ($resp.StatusCode -eq 200) {
+                $portalOk = $true
+                Write-Host "  OK: Nuxt.js UAT Portal HTTP 200" -ForegroundColor Green
+            }
         } catch {}
     }
-    if ($backendOk -and $portalOk) { break }
+    if ($gatewayOk -and $portalOk) { break }
     Start-Sleep -Seconds 1
 }
 
-if (-not $backendOk) { throw "UAT Backend healthcheck failed! Check $RuntimeDir\uat_backend.err.log" }
-if (-not $portalOk)  { throw "UAT Portal healthcheck failed! Check $RuntimeDir\uat_portal.err.log" }
+if (-not $gatewayOk) { throw "Microservices healthcheck failed! Check logs in $RuntimeDir" }
+if (-not $portalOk)  { throw "Nuxt Portal healthcheck failed! Check $RuntimeDir\web-portal.err.log" }
 
 Write-Host "`n=====================================================" -ForegroundColor Green
-Write-Host "  [UAT READY FOR REVIEW / SIGN-OFF]" -ForegroundColor Green
-Write-Host "  - Web Portal (Nuxt.js) : http://localhost:3001" -ForegroundColor White
-Write-Host "  - Play Game (Embedded) : http://localhost:3001/play" -ForegroundColor White
-Write-Host "  - Backend API (Kotlin) : http://localhost:8081/health" -ForegroundColor White
+Write-Host "  [MICROSERVICES UAT READY FOR REVIEW]" -ForegroundColor Green
+Write-Host "  - Web Portal (Nuxt.js)   : http://localhost:3001" -ForegroundColor White
+Write-Host "  - Play Game (Embedded)   : http://localhost:3001/play" -ForegroundColor White
+Write-Host "  - API Gateway Health     : http://localhost:8081/health" -ForegroundColor White
+Write-Host "  - Auth Microservice      : http://localhost:8082/health" -ForegroundColor DarkGray
+Write-Host "  - Character/Item Service : http://localhost:8083/health" -ForegroundColor DarkGray
+Write-Host "  - World/Admin Service    : http://localhost:8084/health" -ForegroundColor DarkGray
+Write-Host "  - Realtime WS Service    : http://localhost:8085/health" -ForegroundColor DarkGray
 Write-Host "=====================================================" -ForegroundColor Green
 exit 0
